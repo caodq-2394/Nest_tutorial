@@ -21,7 +21,7 @@ import { ScheduleModule } from '@nestjs/schedule';
 import { ReportsModule } from './reports/reports.module';
 import { AuthGuard } from './guards/auth.guard';
 import { APP_GUARD } from '@nestjs/core';
-// import { ClientsModule, Transport } from '@nestjs/microservices';
+import { KafkaModule } from './kafka/kafka.module';
 
 @Module({
   imports: [
@@ -47,35 +47,49 @@ import { APP_GUARD } from '@nestjs/core';
 
     TypeOrmModule.forRootAsync({
       inject: [ConfigService],
+      useFactory: (configService: ConfigService) => {
+        const databaseUrl = configService.get<string>('DATABASE_URL');
+        const host = configService.get<string>('PGHOST');
+        const port = configService.get<string>('PGPORT');
+        const username = configService.get<string>('PGUSER');
+        const password = configService.get<string>('PGPASSWORD');
+        const database = configService.get<string>('PGDATABASE');
 
-      useFactory: (configService: ConfigService) => ({
-        type: 'mysql',
-        host: configService.get<string>('DB_HOST'),
-        port: Number(configService.get<string>('DB_PORT') ?? 3306),
-        username: configService.get<string>('DB_USERNAME'),
-        password: configService.get<string>('DB_PASSWORD'),
-        database: configService.get<string>('DB_DATABASE_NAME'),
-        entities: [User, Product, Category, Cart, CartItem],
-        autoLoadEntities: true,
-        synchronize: false,
-      }),
+        if (!databaseUrl && !(host && username && password && database)) {
+          throw new Error(
+            'PostgreSQL configuration is missing. Set DATABASE_URL or PGHOST, PGPORT, PGUSER, PGPASSWORD and PGDATABASE.',
+          );
+        }
+
+        return {
+          type: 'postgres',
+          ...(databaseUrl
+            ? { url: databaseUrl }
+            : {
+                host,
+                port: Number(port ?? 5432),
+                username,
+                password,
+                database,
+              }),
+
+          entities: [User, Product, Category, Cart, CartItem],
+          autoLoadEntities: true,
+          migrations: [join(__dirname, 'database/migrations/*{.ts,.js}')],
+          migrationsRun: true,
+          // A database deployment can become ready a few seconds after the API.
+          // Keep retrying long enough for Railway to finish starting Postgres.
+          retryAttempts: 20,
+          retryDelay: 3000,
+          // Chỉ dùng synchronize ở local; production nên chạy migration.
+          synchronize: configService.get<string>('DB_SYNCHRONIZE') === 'true',
+          ssl:
+            configService.get<string>('DB_SSL') === 'true'
+              ? { rejectUnauthorized: false }
+              : false,
+        };
+      },
     }),
-
-    // ClientsModule.register([
-    //   {
-    //     name: 'KAFKA_SERVICE',
-    //     transport: Transport.KAFKA,
-    //     options: {
-    //       client: {
-    //         clientId: 'nest-tutorial',
-    //         brokers: [process.env.KAFKA_BROKERS || 'localhost:9092'],
-    //       },
-    //       consumer: {
-    //         groupId: 'nest-tutorial-consumer',
-    //       },
-    //     },
-    //   },
-    // ]),
 
     ScheduleModule.forRoot(),
     UsersModule,
@@ -86,6 +100,7 @@ import { APP_GUARD } from '@nestjs/core';
     OrdersModule,
     PaymentsModule,
     ReportsModule,
+    KafkaModule,
   ],
   controllers: [AppController],
   providers: [

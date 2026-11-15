@@ -25,6 +25,47 @@
 
 [Nest](https://github.com/nestjs/nest) framework TypeScript starter repository.
 
+## Kafka service
+
+Kafka is integrated through `KafkaService` (KafkaJS), not Nest's Kafka transport. It is optional: the HTTP API starts normally when `KAFKA_ENABLED` is not `true`, which is important for Railway deployments that do not provision a Kafka broker.
+
+Copy `.env.example` to `.env` and set the variables. For the included local Docker stack, `api-server` receives `KAFKA_ENABLED=true` and `KAFKA_BROKERS=kafka:29092` automatically. When running Nest directly on the host, use `KAFKA_BROKERS=localhost:9092`.
+
+The authenticated endpoints are listed in Swagger at `/api`:
+
+```http
+GET /api/v1/kafka/status
+POST /api/v1/kafka/publish
+Authorization: Bearer <access-token>
+Content-Type: application/json
+
+{
+  "event": "order.created",
+  "key": "42",
+  "payload": { "orderId": 42, "totalAmount": 350000 }
+}
+```
+
+The service wraps every outgoing message in this envelope:
+
+```json
+{
+  "event": "order.created",
+  "payload": { "orderId": 42, "totalAmount": 350000 },
+  "occurredAt": "2026-11-09T00:00:00.000Z"
+}
+```
+
+It subscribes to `KAFKA_TOPIC` too and logs received records. This gives a verifiable local demo; move the business action from the log handler to a dedicated consumer when adding a real use case (email, analytics, inventory, etc.). A message key keeps records with the same key in the same Kafka partition and therefore preserves their order within that partition.
+
+## Railway deployment
+
+The Dockerfile is compatible with Railway: Railway supplies `PORT`, and the app listens on `0.0.0.0`. Add a Railway PostgreSQL service and reference its `DATABASE_URL` in the API service. Do not keep database credentials in source code. Set `DB_SSL=false` for Railway's private network; set it to `true` only when using a public TLS database endpoint.
+
+Kafka is not included in the Railway deployment by default. Leave `KAFKA_ENABLED=false` to deploy only the API. To enable Kafka, provision a managed Kafka service and add `KAFKA_BROKERS`; for providers that require authentication also add `KAFKA_SSL=true`, `KAFKA_SASL_USERNAME`, `KAFKA_SASL_PASSWORD`, and (usually) `KAFKA_SASL_MECHANISM=plain`.
+
+Before deployment, use `npm run build`. After deploy, inspect Railway logs for a successful database connection and `Kafka connected` when Kafka is enabled. Visit `/api` and call `GET /api/v1/kafka/status`; it must show `enabled: true` and `connected: true` before publishing.
+
 ## Project setup
 
 ```bash
@@ -65,9 +106,9 @@ The Nest application runs the HTTP API and a gRPC server in the same Railway ser
 
 For local development, start the app as usual with `npm run start:dev`. HTTP uses `PORT` (defaults to `3000`) and gRPC listens on `GRPC_PORT` (defaults to `50051`). A client can call the local gRPC server at `localhost:50051`.
 
-On Railway, keep the existing Dockerfile deployment and ensure the service has the database variables required by the app: `DB_HOST`, `DB_PORT`, `DB_USERNAME`, `DB_PASSWORD`, and `DB_DATABASE_NAME`. Railway supplies `PORT` for the HTTP health check; set `GRPC_PORT=50051` only if you want to make the value explicit. Other Railway services in the same project can connect to `<service-name>.railway.internal:50051`. To call gRPC from outside Railway, configure a TCP Proxy for port `50051`; the regular Railway HTTP domain is for the HTTP API and Swagger at `/api`.
+On Railway, keep the existing Dockerfile deployment and PostgreSQL configuration: `DATABASE_URL=${{Postgres.DATABASE_URL}}` and `DB_SSL=false`. Railway supplies `PORT` for the HTTP service; set `GRPC_PORT=50051` only if you want to make the value explicit. Other Railway services in the same project can connect to `<service-name>.railway.internal:50051`. To call gRPC from outside Railway, configure a TCP Proxy for port `50051`; the regular Railway HTTP domain is for the HTTP API and Swagger at `/api`.
 
-`railway.json` selects the repository Dockerfile and checks `/` for HTTP readiness. Deploy from the project root so the Docker build includes both the compiled application and the proto asset. The gRPC listener binds to `0.0.0.0` and does not replace the HTTP listener.
+Deploy from the project root so the Docker build includes both the compiled application and the proto asset. The gRPC listener binds to `0.0.0.0` and does not replace the HTTP listener.
 
 When you're ready to deploy your NestJS application to production, there are some key steps you can take to ensure it runs as efficiently as possible. Check out the [deployment documentation](https://docs.nestjs.com/deployment) for more information.
 
